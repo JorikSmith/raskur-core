@@ -8,14 +8,11 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
-	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/apernet/quic-go"
-	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	"github.com/xtls/xray-core/common/errors"
@@ -24,9 +21,6 @@ import (
 	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/signal/done"
 	"github.com/xtls/xray-core/transport/internet"
-	"github.com/xtls/xray-core/transport/internet/browser_dialer"
-	"github.com/xtls/xray-core/transport/internet/hysteria/congestion"
-	"github.com/xtls/xray-core/transport/internet/hysteria/congestion/bbr"
 	"github.com/xtls/xray-core/transport/internet/reality"
 	"github.com/xtls/xray-core/transport/internet/stat"
 	"github.com/xtls/xray-core/transport/internet/tls"
@@ -72,8 +66,8 @@ func (d *dialer) Close() error {
 func (d *dialer) getHTTPClient(ctx context.Context, dest net.Destination, streamSettings *internet.MemoryStreamConfig) (DialerClient, *XmuxClient, error) {
 	realityConfig := reality.ConfigFromStreamSettings(streamSettings)
 
-	if browser_dialer.HasBrowserDialer() && realityConfig == nil {
-		return &BrowserDialerClient{transportConfig: streamSettings.ProtocolSettings.(*Config)}, nil, nil
+	if hasBrowserDialer() && realityConfig == nil {
+		return newBrowserClient(streamSettings.ProtocolSettings.(*Config)), nil, nil
 	}
 
 	d.mu.Lock()
@@ -211,80 +205,7 @@ func createHTTPClient(parentCtx context.Context, dest net.Destination, streamSet
 
 	switch httpVersion {
 	case "3":
-		quicParams := streamSettings.QuicParams
-		if quicParams == nil {
-			quicParams = &internet.QuicParams{
-				BbrProfile: string(bbr.ProfileStandard),
-			}
-		}
-
-		quicConfig := &quic.Config{
-			InitialStreamReceiveWindow:     quicParams.InitStreamReceiveWindow,
-			MaxStreamReceiveWindow:         quicParams.MaxStreamReceiveWindow,
-			InitialConnectionReceiveWindow: quicParams.InitConnReceiveWindow,
-			MaxConnectionReceiveWindow:     quicParams.MaxConnReceiveWindow,
-			MaxIdleTimeout:                 time.Duration(quicParams.MaxIdleTimeout) * time.Second,
-			KeepAlivePeriod:                time.Duration(quicParams.KeepAlivePeriod) * time.Second,
-			MaxIncomingStreams:             quicParams.MaxIncomingStreams,
-			DisablePathMTUDiscovery:        quicParams.DisablePathMtuDiscovery || (runtime.GOOS != "linux" && runtime.GOOS != "windows" && runtime.GOOS != "darwin"),
-			ChromeParrot:                   !quicParams.DisableChromeParrot,
-		}
-		if quicParams.MaxIdleTimeout == 0 {
-			quicConfig.MaxIdleTimeout = net.ConnIdleTimeout
-		}
-		if quicParams.KeepAlivePeriod == 0 {
-			if keepAlivePeriod == 0 {
-				quicConfig.KeepAlivePeriod = net.QuicgoH3KeepAlivePeriod
-			} else if keepAlivePeriod > 0 {
-				quicConfig.KeepAlivePeriod = keepAlivePeriod
-			}
-		}
-		if quicParams.MaxIncomingStreams == 0 {
-			// these two are defaults of quic-go/http3. the default of quic-go (no
-			// http3) is different, so it is hardcoded here for clarity.
-			// https://github.com/quic-go/quic-go/blob/b8ea5c798155950fb5bbfdd06cad1939c9355878/http3/client.go#L36-L39
-			quicConfig.MaxIncomingStreams = -1
-		}
-
-		transport = &http3.Transport{
-			QUICConfig:      quicConfig,
-			TLSClientConfig: gotlsConfig,
-			Dial: func(ctx context.Context, addr string, tlsCfg *gotls.Config, cfg *quic.Config) (*quic.Conn, error) {
-				rawConn, err := streamSettings.FinalMask.DialUDP(ctx, dest)
-				if err != nil {
-					return nil, errors.New("failed to dial to dest").Base(err)
-				}
-				pktConn, udpAddr := internet.PacketConnFromConn(rawConn)
-
-				tr := &quic.Transport{Conn: pktConn, DisableGSO: quicParams.DisableGSO}
-
-				if !quicParams.DisableChromeParrot {
-					tr.ConnectionIDGenerator = quic.ZeroLengthConnectionIDGenerator{}
-					tlsCfg.GetCertificate = nil
-				}
-
-				conn, err := tr.DialEarly(ctx, udpAddr, tlsCfg, cfg)
-				if err != nil {
-					// pktConn first: tr.Close() waits for the read from it to return, which with dialerProxy has no deadline
-					pktConn.Close()
-					tr.Close()
-					return nil, err
-				}
-				context.AfterFunc(conn.Context(), func() { pktConn.Close(); tr.Close() })
-
-				switch quicParams.Congestion {
-				case "reno":
-				case "", "bbr":
-					congestion.UseBBR(conn, bbr.Profile(quicParams.BbrProfile))
-				case "force-brutal":
-					congestion.UseBrutal(conn, quicParams.BrutalUp, quicParams.BrutalDisableLossCompensation)
-				default:
-					panic(quicParams.Congestion)
-				}
-
-				return conn, nil
-			},
-		}
+		transport = newH3Transport(streamSettings, dest, gotlsConfig, keepAlivePeriod)
 	case "2":
 		transport = httpConfig.NewHTTP2Transport()
 	case "auto":
@@ -329,7 +250,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 	if requestURL.Host == "" {
 		requestURL.Host = dest.Address.String()
 	}
-	if browser_dialer.HasBrowserDialer() && realityConfig == nil {
+	if hasBrowserDialer() && realityConfig == nil {
 		// For Browser Dialer's optimized IP and non-standard port
 		if !(requestURL.Scheme == "http" && dest.Port == 80) && !(requestURL.Scheme == "https" && dest.Port == 443) {
 			requestURL.Host += ":" + dest.Port.String()
@@ -399,7 +320,7 @@ func (d *dialer) Dial(ctx context.Context, dest net.Destination) (stat.Connectio
 		if requestURL2.Host == "" {
 			requestURL2.Host = dest2.Address.String()
 		}
-		if browser_dialer.HasBrowserDialer() && realityConfig2 == nil {
+		if hasBrowserDialer() && realityConfig2 == nil {
 			// For Browser Dialer's optimized IP and non-standard port
 			if !(requestURL2.Scheme == "http" && dest2.Port == 80) && !(requestURL2.Scheme == "https" && dest2.Port == 443) {
 				requestURL2.Host += ":" + dest2.Port.String()

@@ -6,7 +6,6 @@ import (
 
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/platform"
-	creflect "github.com/xtls/xray-core/common/reflect"
 	"github.com/xtls/xray-core/core/configpb"
 	"github.com/xtls/xray-core/infra/conf"
 	"github.com/xtls/xray-core/main/confloader"
@@ -20,18 +19,6 @@ import (
 // behavior for human-edited configs that may contain comments or other
 // JSON5/JSONC syntax.
 var UseStrictJSON = platform.NewEnvFlag(platform.UseStrictJSON).GetValue(func() string { return "" }) == "true"
-
-func MergeConfigFromFiles(files []*configpb.ConfigSource) (string, error) {
-	c, err := mergeConfigs(files)
-	if err != nil {
-		return "", err
-	}
-
-	if j, ok := creflect.MarshalToJson(c, true); ok {
-		return j, nil
-	}
-	return "", errors.New("marshal to json failed.")
-}
 
 func mergeConfigs(files []*configpb.ConfigSource) (*conf.Config, error) {
 	cf := &conf.Config{}

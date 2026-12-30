@@ -1,3 +1,5 @@
+//go:build !raskur
+
 package conf
 
 import (
@@ -6,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/xtls/xray-core/app/dns/fakedns"
-	"github.com/xtls/xray-core/app/dns/types"
+	dns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/common/errors"
 )
 

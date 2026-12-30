@@ -1,0 +1,64 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tags:
+          - raskur
+          - raskur,raskur_grpc,grpcnotrace
+          - raskur,raskur_xhttp
+        target:
+          - { goarch: amd64 }
+          - { goarch: mipsle, exec: qemu-mipsel }
+          - { goarch: mips, exec: qemu-mips }
+    env:
+      GOARCH: ${{ matrix.target.goarch }}
+      GOMIPS: softfloat
+      CGO_ENABLED: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - if: matrix.target.exec
+        run: sudo apt-get update && sudo apt-get install -y qemu-user
+      - run: go test -v -timeout 10m -tags "${{ matrix.tags }}" ${{ matrix.target.exec && format('-exec {0}', matrix.target.exec) }} ./testing/raskur
+
+  upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go build ./... && go test ./infra/conf/... ./core ./main ./transport/internet/splithttp
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, upstream]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: sudo apt-get update && sudo apt-get install -y upx-ucl
+      - run: RELEASE="${GITHUB_REF_NAME##*-}" ./build.sh
+      - run: cd dist && sha256sum raskur-core-* > sha256sums.txt
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

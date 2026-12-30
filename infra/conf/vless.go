@@ -240,7 +240,9 @@ type VLessOutboundConfig struct {
 // Build implements Buildable
 func (c *VLessOutboundConfig) Build() (proto.Message, error) {
 	if c.LegacyVnext != nil {
-		return nil, errors.PrintRemovedFeatureError(`VLESS outbound "settings.vnext"`, `flat "settings" ("address", "port", ... directly in "settings")`)
+		if err := c.loadLegacyVnext(); err != nil {
+			return nil, err
+		}
 	}
 	multiplex, err := c.Multiplex.Build()
 	if err != nil {

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/apernet/quic-go/http3"
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/buf"
 	xctx "github.com/xtls/xray-core/common/ctx"
@@ -203,10 +202,7 @@ func (c *DefaultDialerClient) Close() error {
 		c.cancel()
 	}
 	c.client.CloseIdleConnections()
-	transport := c.client.Transport
-	if h3Transport, ok := transport.(*http3.Transport); ok {
-		h3Transport.Close()
-	}
+	closeH3Transport(c.client.Transport)
 	return nil
 }
 

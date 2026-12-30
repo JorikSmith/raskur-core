@@ -10,10 +10,8 @@
 package core
 
 import (
-	"runtime"
 	"runtime/debug"
 
-	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/version"
 )
 
@@ -61,12 +59,4 @@ func init() {
 // ".z" part may be omitted in regular releases.
 func Version() string {
 	return version.String()
-}
-
-// VersionStatement returns a list of strings representing the full version info.
-func VersionStatement() []string {
-	return []string{
-		serial.Concat("Xray ", Version(), " (", codename, ") ", build, " (", runtime.Version(), " ", runtime.GOOS, "/", runtime.GOARCH, ")"),
-		intro,
-	}
 }

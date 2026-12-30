@@ -1,3 +1,5 @@
+//go:build !raskur
+
 package router
 
 import (
